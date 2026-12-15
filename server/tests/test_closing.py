@@ -267,6 +267,36 @@ def test_predictions_checked_against_book(topic):
     assert "Previsões conferidas com o livro: Gizonak: certa (a forma está na resposta); Txakurrak: errada" in llm.calls[0]["user"]
 
 
+def test_the_prediction_is_checked_as_soon_as_it_is_sent(topic):
+    """A sessão mostra a previsão conferida com o livro já com a resposta, sem esperar o tutor nem
+    o balanço: para cada base, as formas do livro (a prevista primeiro, com a página), e o que o
+    estudante escreveu depois da seta quando a previsão não bate. O tutor não entra nisso."""
+    conn, tid, u = topic
+    act = conn.execute("SELECT id, content FROM activities WHERE topic_id = ?", (tid,)).fetchone()
+    content = json.loads(act["content"])
+    content["steps"][1]["unit_ids"] = [u["Gizonak"]["id"], u["Txakurrak"]["id"]]
+    other = {"label": "absolutivo", "text": "katua", "translit": ""}
+    with conn:
+        conn.execute("UPDATE activities SET content = ? WHERE id = ?", (json.dumps(content), act["id"]))
+        conn.execute("UPDATE units SET related = ? WHERE id = ?", (json.dumps(other), u["Haurra"]["id"]))
+
+    sessions.start(conn, tid, session_id="p1")
+    sessions.record_answer(conn, "p1", 0, "O -k marca o agente.")
+    sessions.record_answer(conn, "p1", 1, "Emakumea → gizonak, e katua -> katuak.")
+    first, second = sessions.get_session(conn, "p1")["answers"]
+    assert first["checked"] is None and second["pending"]  # o tutor ainda não respondeu
+    hit, miss = second["checked"]
+    assert (hit["base"], hit["found"], hit["yours"]) == ("Emakumea", True, None)
+    assert hit["forms"][0]["text"] == "Gizonak" and hit["forms"][0]["match"]
+    assert hit["forms"][0]["source"]["page"] == u["Gizonak"]["source"]["page"]
+    # katua tem duas formas no livro; a resposta não traz nenhuma, e a seta diz o que foi previsto
+    assert (miss["base"], miss["found"], miss["yours"]) == ("katua", False, "katuak")
+    assert [f["text"] for f in miss["forms"]] == ["Txakurrak", "Haurra"] and not any(f["match"] for f in miss["forms"])
+
+    # sem seta, a previsão que não bate fica sem "o que você escreveu" (a resposta está no caderno)
+    assert closing.book_check("gizonak e katuak", content["steps"][1], {x["id"]: x for x in topics.list_units(conn, tid, include_hidden=True)}, "nor")[1]["yours"] is None
+
+
 def test_a_prediction_may_be_another_form_the_book_gives(topic):
     """baḥr tem dois plurais no livro, biḥār e buḥūr: prever o que a etapa não mostra também é
     prever o que o livro diz. Um exemplo removido do tema não conta."""
@@ -350,6 +380,7 @@ def test_language_profile(topic):
 
 def test_api_sessions_and_language(api_env, monkeypatch):
     from atlas.ai import providers
+    from atlas.ai.prompts import TUTOR_SCHEMA
     from atlas.api import app
     from tests.test_learn import _wait
 
@@ -381,6 +412,7 @@ def test_api_sessions_and_language(api_env, monkeypatch):
     s = client.post(f"/api/sessions/{sid}/answers", json={"step": 0, "answer": "hipótese"}).json()
     a = s["answers"][0]
     assert s["step_index"] == 1 and a["hints"] == 1 and "Hipótese registrada" in a["tutor"] and "pending" not in a
+    assert a["question"].endswith("?") and a["checked"] is None  # a observação não é previsão
     assert a["sources"][0]["title"] == "Norwegian Step by Step"
     assert client.get("/api/sessions").json()[0]["id"] == sid
 
@@ -398,23 +430,27 @@ def test_api_sessions_and_language(api_env, monkeypatch):
     assert client.patch(f"/api/sessions/{sid}", json=patch).status_code == 400  # sem balanço
     assert client.patch("/api/sessions/nada", json=patch).status_code == 404
 
-    # com modelo: o tutor responde pelo provedor e o balanço é uma tarefa na fila
+    # com modelo: o tutor responde pelo provedor (a avaliação e, à parte, a pergunta) e o balanço
+    # é uma tarefa na fila, que lê as duas
     async def fake_complete(provider, model, s, *, system, user, schema=None, support=None):
         assert support == "pt"  # a língua de apoio vai junto: o prompt a pede onde diz «apoio»
-        if schema is None:
-            return "Olhe de novo o verbo."
+        if schema is TUTOR_SCHEMA:
+            return '```json\n{"feedback": " Olhe de novo o verbo. ", "question": "O que muda com ele?"}\n```'
+        prompts.append(user)
         return '{"discoveries": ["a"], "demonstrated": [], "introduced": [], "difficulties": ["b"]}'
 
+    prompts = []
     monkeypatch.setattr(providers, "complete", fake_complete)
     monkeypatch.setattr(providers, "describe", lambda conn, s: {"provider": "ollama", "model": "m"})
     sid = client.post(f"/api/topics/{tid}/sessions").json()["id"]
     a = client.post(f"/api/sessions/{sid}/answers", json={"step": 0, "answer": "hipótese"}).json()["answers"][0]
-    assert a["tutor"] == "Olhe de novo o verbo."
+    assert (a["tutor"], a["question"]) == ("Olhe de novo o verbo.", "O que muda com ele?")
     s = client.post(f"/api/sessions/{sid}/close").json()
     assert s["status"] in ("closing", "closed") and s["job"]["kind"] == "closing"
     assert _wait(client, f"/api/jobs/{s['job']['id']}")["status"] == "done"
     s = client.get(f"/api/sessions/{sid}").json()
     assert s["status"] == "closed" and s["model"] == "ollama/m" and s["summary"]["difficulties"] == [{"text": "b"}]
+    assert "Retorno do tutor: Olhe de novo o verbo. O que muda com ele?" in prompts[0]
     s = client.patch(f"/api/sessions/{sid}", json=patch).json()
     assert s["summary"]["difficulties"][0]["correction"] == "x"
 

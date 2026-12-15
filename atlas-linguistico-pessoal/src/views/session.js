@@ -42,7 +42,9 @@ const v = {
   // pontos da lição: a seção aberta, o ponto sendo posto na fila (n)
   pointsOpen: false, pointBusy: null,
   // duração escolhida na configuração da sessão: o tempo conta desde que a tela abriu
-  clockStart: 0, clock: null
+  clockStart: 0, clock: null,
+  // investigação: os retornos anteriores abertos no caderno (pela etapa), que a tela redesenhada mantém
+  openTurns: new Set()
 };
 
 export async function mountSession(el, sessionId, nav, { route = 'session' } = {}) {
@@ -54,7 +56,7 @@ export async function mountSession(el, sessionId, nav, { route = 'session' } = {
   if (!same) {
     Object.assign(v, {
       lines: new Set(), allLines: false, looked: new Set(), clockStart: Date.now(), saying: null, sayMsg: {},
-      dict: false, dictMsg: {}, dictDraft: {}, pointsOpen: false
+      dict: false, dictMsg: {}, dictDraft: {}, pointsOpen: false, openTurns: new Set()
     });
   }
   cancelRecording();
@@ -167,56 +169,154 @@ function writeDraft(text) {
 
 // ------------------------------------------------------------------ tela: partes comuns
 
-/** Depois da previsão, as formas do livro (com a fonte) aparecem junto do retorno do tutor. */
-function revealedLine(data) {
-  if (!data?.length) return '';
-  const lang = langTag(v.s?.topic.language.code);
-  return `<div class="flex flex-col gap-1.5">
-    <p class="eyebrow">${t('In the book:')}</p>
-    ${data
-      .map(
-        (d) => `<p class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-          <span class="tl text-[19px] ${d.rtl ? 'rtl-text' : ''}" lang="${escapeHtml(lang)}" ${d.rtl ? 'dir="rtl"' : 'dir="auto"'}>${escapeHtml(d.text)}</span>${
-            d.translit ? ` <span class="tr text-[15px]">${escapeHtml(d.translit)}</span>` : ''
-          }${d.translation ? ` <span class="trn tut small">${tutorMark()}‘${escapeHtml(d.translation)}’</span>` : ''}${
-            d.source?.material_id ? ` ${sourceChip(d.source, { term: d.text, short: true })}` : ''
-          }</p>`
-      )
-      .join('')}
-  </div>`;
-}
-
-/** Páginas consultadas pelo tutor, cada uma abrindo o leitor. */
+/**
+ * Páginas consultadas pelo tutor, cada uma abrindo o leitor. As de um mesmo livro ficam juntas
+ * ("Arabic nouns and adjectives: p. 3 · p. 15"): com o título inteiro em cada chip, o corte do
+ * título escondia a página e os chips pareciam repetidos.
+ */
 function sourcesLine(sources) {
   if (!sources?.length) return '';
-  return `<div class="flex flex-wrap items-center gap-2"><span class="small muted">${t('Consulted:')}</span> ${sources
-    .map((p) => sourceChip(p))
+  const books = new Map();
+  for (const p of sources) {
+    if (!p?.material_id) continue;
+    const pages = books.get(p.material_id) || books.set(p.material_id, { title: p.title, pages: [] }).get(p.material_id);
+    if (!pages.pages.some((q) => q.page === p.page)) pages.pages.push(p);
+  }
+  if (!books.size) return '';
+  return `<div class="flex flex-col gap-1.5"><span class="small muted">${t('Consulted:')}</span>${[...books.values()]
+    .map(
+      (b) => `<div class="flex flex-wrap items-center gap-x-2 gap-y-1.5 min-w-0">
+        <span class="small ink2 min-w-0">${escapeHtml(b.title || t('book'))}</span>
+        ${b.pages.map((p) => sourceChip(p, { short: true })).join('')}
+      </div>`
+    )
     .join('')}</div>`;
 }
 
-/** O que foi respondido e o retorno do tutor: a sua tinta (azul) e a voz do tutor (violeta). */
+/** Leitura: o que foi respondido e o retorno do tutor, a sua tinta (azul) e a voz do tutor (violeta). */
 function historyHtml(s) {
   if (!s.answers.length) return '';
   return `<div class="flex flex-col gap-3">${s.answers
     .map((a) => {
-      const tutor = a.pending
-        ? `<p class="small" role="status">${t('Asking the tutor…')}</p>`
-        : a.failed
-          ? `<p class="small text-[var(--miss)]">${escapeHtml(a.failed)}</p>`
-          : `<div class="text-[15px] leading-[23px] whitespace-pre-line">${tutorText(a.tutor || '')}</div>`;
       const step = v.steps[a.step];
       return `<div class="flex flex-col gap-2">
         <div class="youq !py-3">
           <p class="you-h">${step ? escapeHtml(step.name) : t('You:')}</p>
-          ${reading() && step ? `<p class="small ink2 mt-1">${escapeHtml(step.instruction)}</p>` : ''}
+          ${step ? `<p class="small ink2 mt-1">${escapeHtml(step.instruction)}</p>` : ''}
           <p class="mt-1.5" dir="auto">${escapeHtml(a.answer)}</p>
         </div>
         <div class="tutor flex flex-col gap-2.5">
           <div class="tutor-h">${tutorMark()}${t('Tutor · not verified')}</div>
-          ${tutor}
-          ${revealedLine(step?.reveal)}
+          ${tutorReply(a)}
           ${sourcesLine(a.sources)}
         </div>
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
+/** O retorno do tutor a uma resposta: esperando, a falha ou o texto. */
+function tutorReply(a, cls = 'text-[15px] leading-[23px]') {
+  if (a.pending) return `<p class="small" role="status">${t('Asking the tutor…')}</p>`;
+  if (a.failed) return `<p class="small text-[var(--miss)]">${escapeHtml(a.failed)}</p>`;
+  return `<div class="${cls} whitespace-pre-line">${tutorText(a.tutor || '')}</div>`;
+}
+
+// ------------------------------------------------------------------ investigação: o retorno a uma resposta
+
+/** Uma forma do livro, com a página (o chip abre o leitor). */
+function bookForm(f) {
+  const rtl = v.s.topic.language.dir === 'rtl';
+  return `<span class="inline-flex flex-wrap items-baseline gap-x-2 gap-y-1">
+    <span class="tl text-[20px] ${rtl ? 'rtl-text' : ''}" lang="${escapeHtml(langTag(v.s.topic.language.code))}" ${rtl ? 'dir="rtl"' : 'dir="auto"'}>${escapeHtml(f.text)}</span>${
+      f.translit ? `<span class="tr text-[15px]">${escapeHtml(f.translit)}</span>` : ''
+    }${f.source?.material_id ? sourceChip(f.source, { term: f.text, short: true }) : ''}
+  </span>`;
+}
+
+/**
+ * A previsão conferida com o livro (pelo código, no servidor: learn/closing.py `book_check`): para
+ * cada base, as formas do livro e se a resposta traz uma delas. Vem antes do tutor e fora da voz
+ * dele: é o que foi verificado.
+ */
+function checkHtml(checked, { compact = false } = {}) {
+  if (!checked?.length) return '';
+  const rtl = v.s.topic.language.dir === 'rtl';
+  const lang = escapeHtml(langTag(v.s.topic.language.code));
+  const rows = checked
+    .map(
+      (c) => `<div class="grid ${compact ? 'grid-cols-1 gap-2' : 'grid-cols-1 sm:grid-cols-[minmax(0,150px)_minmax(0,1fr)] gap-x-6 gap-y-2'} py-3.5 border-t border-rule">
+        <div class="flex flex-col gap-0.5 min-w-0 ${rtl ? 'items-end text-right' : 'items-start'}">
+          <span class="tl ${compact ? 'text-[19px]' : 'tl-md'} ${rtl ? 'rtl-text' : ''}" lang="${lang}" ${rtl ? 'dir="rtl"' : 'dir="auto"'}>${escapeHtml(c.base)}</span>
+          ${c.base_translit ? `<span class="tr text-[15px]">${escapeHtml(c.base_translit)}</span>` : ''}
+          ${c.translation ? `<span class="trn tut small">${tutorMark()}‘${escapeHtml(c.translation)}’</span>` : ''}
+        </div>
+        <div class="flex flex-col gap-2 min-w-0">
+          <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 items-baseline">
+            ${c.yours ? `<dt class="small ink2">${t('You:')}</dt><dd class="you" dir="auto">${escapeHtml(c.yours)}</dd>` : ''}
+            <dt class="small ink2">${t('In the book:')}</dt>
+            <dd class="flex flex-wrap gap-x-4 gap-y-1.5 min-w-0">${c.forms.map(bookForm).join('')}</dd>
+          </dl>
+          <span class="tag ${c.found ? 'ok' : 'almost'} self-start">${c.found ? t('As you predicted') : t('Different from your prediction')}</span>
+        </div>
+      </div>`
+    )
+    .join('');
+  return `<section class="flex flex-col" aria-label="${escapeHtml(t('Your prediction, checked against the book'))}">
+    <p class="${compact ? 'eyebrow' : 'h3'} pb-3 flex items-center">${verifiedMark()}${t('Your prediction, checked against the book')}</p>
+    <div class="border-b border-rule">${rows}</div>
+  </section>`;
+}
+
+/**
+ * O retorno a uma resposta da investigação: primeiro o que o livro confirma (a previsão
+ * conferida), depois a voz do tutor (não verificada) e, à parte, a pergunta que ele deixa, que se
+ * responde no caderno. Na coluna principal para a resposta mais recente; recolhido no caderno
+ * para as anteriores (`compact`).
+ */
+function turnHtml(a, { canAnswer = false, compact = false } = {}) {
+  const step = v.steps[a.step];
+  const question =
+    a.question && !a.pending && !a.failed
+      ? `<div class="turn-q flex flex-col gap-2 ${compact ? '!p-3' : ''}">
+          <p class="tutor-h">${t('Question for you')}</p>
+          <p class="${compact ? 'small' : 'text-[17px] leading-[26px]'} text-ink" dir="auto">${tutorText(a.question)}</p>
+          ${canAnswer ? `<button type="button" data-s="answer-q" class="btn sm self-start">${t('Answer in your notebook')}</button>` : ''}
+        </div>`
+      : '';
+  return `<div class="flex flex-col ${compact ? 'gap-4' : 'gap-7'}">
+    ${checkHtml(a.checked, { compact })}
+    <section class="turn flex flex-col ${compact ? 'gap-2.5 !pl-3' : 'gap-3.5'}" aria-label="${escapeHtml(t('Tutor feedback on “{step}”', { step: step?.name || '' }))}">
+      <div class="tutor-h">${tutorMark()}${t('Tutor · not verified')}</div>
+      ${tutorReply(a, compact ? 'small' : 'text-[17px] leading-[27px] prose-w')}
+      ${question}
+      ${a.pending || a.failed ? '' : sourcesLine(a.sources)}
+    </section>
+  </div>`;
+}
+
+/**
+ * O caderno: as suas respostas, curtas, na sua tinta. O retorno às anteriores fica recolhido
+ * debaixo de cada uma; o da mais recente está na coluna principal.
+ */
+function notebookHtml(s) {
+  if (!s.answers.length) return '';
+  const last = s.answers.length - 1;
+  return `<div class="flex flex-col gap-4">${s.answers
+    .map((a, i) => {
+      const step = v.steps[a.step];
+      const older = i < last && (a.tutor || a.checked?.length || a.failed);
+      return `<div class="you-line flex flex-col gap-1">
+        <p class="you-h">${step ? escapeHtml(step.name) : t('You:')}</p>
+        <p class="small you" dir="auto">${escapeHtml(a.answer)}</p>
+        ${
+          older
+            ? `<details class="turn-old mt-1.5" data-turn="${a.step}" ${v.openTurns.has(a.step) ? 'open' : ''}>
+                <summary class="small">${tutorMark()}${t("Tutor's feedback")}</summary>
+                <div class="pt-3">${turnHtml(a, { compact: true })}</div>
+              </details>`
+            : ''
+        }
       </div>`;
     })
     .join('')}</div>`;
@@ -311,27 +411,32 @@ function renderDiscovery() {
   const lang = langTag(s.topic.language.code);
   const anyGloss = step.data.some((d) => d.gloss);
   const next = v.steps[s.step_index + 1];
+  // o retorno à resposta mais recente fica na coluna principal, depois dos dados
+  const latest = s.answers[s.answers.length - 1];
   el.innerHTML = `
     <div class="flex flex-col gap-8">
       ${headerHtml(s, step.title, pending, { lead: `<p class="ink2 text-[17px] leading-[26px] prose-w">${escapeHtml(step.instruction)}</p>` })}
 
       <div class="flex flex-wrap gap-10 items-start">
-        <section aria-labelledby="data-h" class="flex-[999_1_560px] min-w-0 flex flex-col">
-          <div class="flex flex-wrap items-center justify-between gap-4 pb-3">
-            <h2 id="data-h" class="h3">${t('Data')} <span class="muted font-normal">· ${tn('{n} example shown', '{n} examples shown', step.data.length)}</span></h2>
-            ${anyGloss ? `<label class="small ink2 flex gap-2 items-center"><input type="checkbox" data-s="gloss" class="w-[18px] h-[18px]" ${v.showGlosses ? 'checked' : ''}> ${t('Glosses')}</label>` : ''}
-          </div>
-          <div class="border-b border-rule">${step.data.map((d, i) => renderLinguisticDatum(d, i, v.showGlosses, { lang })).join('')}</div>
-          ${
-            step.reveal
-              ? `<p class="small ink2 py-4">${t('The forms from the book appear with the tutor\'s feedback, after your prediction.')}</p>`
-              : ''
-          }
-        </section>
+        <div class="flex-[999_1_560px] min-w-0 flex flex-col gap-10">
+          <section aria-labelledby="data-h" class="flex flex-col">
+            <div class="flex flex-wrap items-center justify-between gap-4 pb-3">
+              <h2 id="data-h" class="h3">${t('Data')} <span class="muted font-normal">· ${tn('{n} example shown', '{n} examples shown', step.data.length)}</span></h2>
+              ${anyGloss ? `<label class="small ink2 flex gap-2 items-center"><input type="checkbox" data-s="gloss" class="w-[18px] h-[18px]" ${v.showGlosses ? 'checked' : ''}> ${t('Glosses')}</label>` : ''}
+            </div>
+            <div class="border-b border-rule">${step.data.map((d, i) => renderLinguisticDatum(d, i, v.showGlosses, { lang })).join('')}</div>
+            ${
+              step.reveal
+                ? `<p class="small ink2 py-4">${t('After your prediction, the forms from the book appear below, checked against your answer.')}</p>`
+                : ''
+            }
+          </section>
+          ${latest ? turnHtml(latest, { canAnswer: !step.synthesis }) : ''}
+        </div>
 
-        <section aria-labelledby="nb-h" class="flex-[1_1_340px] lg:max-w-[460px] min-w-0 flex flex-col gap-5">
+        <section aria-labelledby="nb-h" class="flex-[1_1_300px] lg:max-w-[380px] min-w-0 flex flex-col gap-5">
           <h2 id="nb-h" class="eyebrow">${t('Your notebook')}</h2>
-          ${historyHtml(s)}
+          ${notebookHtml(s)}
           ${
             !step.synthesis
               ? `<div class="flex flex-col gap-2.5">
@@ -1022,6 +1127,14 @@ function leave(s) {
 }
 
 async function onClick(e) {
+  const turn = e.target.closest('.turn-old > summary');
+  if (turn) {
+    // o clique abre ou fecha o <details> depois deste aviso: `open` ainda é o estado de antes
+    const d = turn.parentElement;
+    if (d.open) v.openTurns.delete(Number(d.dataset.turn));
+    else v.openTurns.add(Number(d.dataset.turn));
+    return;
+  }
   const src = e.target.closest('[data-source-material]');
   if (src) {
     const d = src.dataset;
@@ -1100,10 +1213,20 @@ async function onClick(e) {
     return render();
   }
   if (act === 'hint') return send(`/api/sessions/${encodeURIComponent(v.id)}/hints`, {});
+  if (act === 'answer-q') {
+    // a pergunta do tutor se responde no caderno, na resposta da etapa atual
+    const box = v.el.querySelector('#answer-box');
+    box?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    box?.focus({ preventScroll: true });
+    return;
+  }
   if (act === 'submit') {
     const answer = v.el.querySelector('#answer-box')?.value.trim();
     if (!answer) return;
     const step = s.step_index;
+    // a resposta fica guardada antes de o tutor ser chamado: relida logo, ela já mostra a
+    // previsão conferida com o livro enquanto o tutor ainda escreve
+    if (!reading()) setTimeout(() => peekAnswer(step), 700);
     const ok = await send(`/api/sessions/${encodeURIComponent(v.id)}/answers`, { step, answer }, 180000);
     if (ok) {
       try {
@@ -1128,6 +1251,25 @@ async function onClick(e) {
       if (current()) render();
     }
   }
+}
+
+/**
+ * Enquanto o envio de uma resposta espera o tutor: relê a sessão e, se a resposta já está
+ * guardada, mostra a etapa seguinte com a previsão conferida e o tutor "consultando". O envio,
+ * quando volta, traz a sessão com o retorno e prevalece.
+ */
+async function peekAnswer(step) {
+  if (!v.busy || !current()) return;
+  let s;
+  try {
+    s = await api(`/api/sessions/${encodeURIComponent(v.id)}`);
+  } catch {
+    return; // o envio ainda traz a sessão
+  }
+  if (!v.busy || !current() || s.status !== 'active') return;
+  if (!s.answers.some((a) => a.step === step)) return void setTimeout(() => peekAnswer(step), 700);
+  setSession(s);
+  render();
 }
 
 /** POST que devolve a sessão atualizada; em caso de falha, relê a sessão (a resposta pode ter ficado guardada). */

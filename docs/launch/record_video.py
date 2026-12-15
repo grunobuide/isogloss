@@ -42,6 +42,8 @@ WIDTH, HEIGHT, SCALE = 1440, 810, 4 / 3  # 1920 × 1080
 FPS = 30
 FAST = 1.2  # quanto dura no vídeo uma espera pelo tutor
 TOPIC = "Broken Plural"
+# o tutor já respondeu: o retorno na coluna principal não está mais "consultando"
+TUTOR_DONE = "!!document.querySelector('.turn') && !document.querySelector('.turn [role=\"status\"]')"
 
 # as legendas, na ordem do vídeo: cada uma entra com a ação que explica (a narração do roteiro)
 CAPTIONS = {
@@ -380,8 +382,13 @@ def scene_investigation(a: Actor, page: Page) -> None:
     a.pause(0.8)
     a.rec.caption(CAPTIONS["feedback"])
     a.click(page.locator('[data-s="submit"]'), after=0)
-    a.wait_tutor("!!document.querySelector('[aria-label=\"Step 2 of 3\"]') && !!document.querySelector('#answer-box')")
-    feedback = page.get_by_text("Tutor · not verified").last
+    # a etapa seguinte aparece antes do retorno (com o tutor "consultando"): espera o retorno
+    a.wait_tutor(
+        "!!document.querySelector('[aria-label=\"Step 2 of 3\"]') && !!document.querySelector('#answer-box')"
+        f" && {TUTOR_DONE}"
+    )
+    # o retorno mais recente fica na coluna principal (o primeiro .turn); os anteriores, recolhidos no caderno
+    feedback = page.locator(".turn").first.get_by_text("Tutor · not verified")
     a.reveal(feedback, top=0.2)
     a.point(feedback, dx=0.2)
     a.pause(4.5)
@@ -396,10 +403,14 @@ def scene_investigation(a: Actor, page: Page) -> None:
     a.pause(0.8)
     a.rec.caption(CAPTIONS["checked"])
     a.click(page.locator('[data-s="submit"]'), after=0)
-    a.wait_tutor("[...document.querySelectorAll('button')].some((b) => b.textContent.includes('Finish and see the wrap-up'))")
-    feedback = page.get_by_text("Tutor · not verified").last
-    a.reveal(feedback, top=0.15)
-    a.point(feedback, dx=0.2)
+    a.wait_tutor(
+        "[...document.querySelectorAll('button')].some((b) => b.textContent.includes('Finish and see the wrap-up'))"
+        f" && {TUTOR_DONE}"
+    )
+    # a previsão conferida com o livro vem antes da voz do tutor
+    check = page.get_by_text("Your prediction, checked against the book").first
+    a.reveal(check, top=0.15)
+    a.point(check, dx=0.2)
     a.pause(4.0)
     a.rec.caption(CAPTIONS["verdict"])
     a.point(page.get_by_text("In the book").last, dx=0.1)

@@ -263,6 +263,21 @@ a {
 .youq { background: var(--you-soft); border-radius: var(--radius-card); padding: 16px 18px; color: var(--you); }
 .you-h { font: 500 12px/16px var(--font-sans); letter-spacing: 0.06em; text-transform: uppercase; color: var(--you); }
 
+/*
+ * Investigação: o retorno à resposta na coluna principal (a régua violeta é a voz do tutor; a
+ * pergunta dele em destaque) e o caderno com as suas respostas (a régua azul é a sua tinta).
+ */
+.turn { border-left: 3px solid var(--tutor); padding: 2px 0 2px 20px; }
+.turn-q { background: var(--tutor-soft); border-radius: var(--radius-card); padding: 14px 16px; }
+.you-line { border-left: 2px solid var(--you); padding: 1px 0 1px 12px; }
+.turn-old > summary {
+  display: inline-flex; align-items: center; cursor: pointer; color: var(--tutor);
+  list-style: none; border-radius: var(--radius-chip);
+}
+.turn-old > summary::-webkit-details-marker { display: none; }
+.turn-old > summary::after { content: '▸'; margin-left: 6px; font-size: 11px; }
+.turn-old[open] > summary::after { content: '▾'; }
+
 /* ------------------------------------------------------------------ controles */
 
 .btn {

@@ -76,11 +76,76 @@ def _attested(u: dict, units: dict[int, dict]) -> list[dict]:
     return [u, *same]
 
 
+def predicted(st: dict, units: dict[int, dict]) -> list[dict] | None:
+    """As formas que uma etapa pede para prever, ou None se ela não é de previsão: no teste com
+    pares, o estudante vê a forma relacionada (baḥr) e prevê a do livro (biḥār)."""
+    shown = [units[u] for u in st.get("unit_ids") or [] if u in units]
+    if st.get("kind") == "test" and shown and all((u["related"] or {}).get("text") for u in shown):
+        return shown
+    return None
+
+
 def _check(answer: str, u: dict, units: dict[int, dict], lang: str) -> dict:
     """Uma previsão conferida com o livro: a forma prevista, quando ele a traz, ou a da etapa."""
     hit = next((o for o in _attested(u, units) if exercises.heard_matches(answer, o, lang)), None)
     v = hit or u
     return {"text": v["text"], "translit": _form(v)["translit"], "base": (u["related"] or {}).get("text") or "", "found": hit is not None}
+
+
+# "yawm → ʼaywām", "yawm -> ʼaywām": a forma de base e, depois da seta, a prevista
+_ARROW = re.compile(r"(\S+)\s*(?:→|->|=>|⇒)\s*(\S+)")
+_EDGE = ".,;:!?()[]«»“”\"'‘’…–—"
+
+
+def _yours(answer: str, u: dict, lang: str) -> str | None:
+    """O que o estudante previu para a base de `u`, quando ele escreveu "base → forma"; None se
+    a resposta não segue esse formato (a resposta inteira fica no caderno)."""
+    rel = u["related"] or {}
+    base = {"text": rel.get("text") or "", "translit": rel.get("translit") or None}
+    for m in _ARROW.finditer(answer or ""):
+        left, right = m.group(1).strip(_EDGE), m.group(2).strip(_EDGE)
+        if left and right and exercises.form_matches(left, base, lang, article=True):
+            return right
+    return None
+
+
+def book_check(answer: str, st: dict, units: dict[int, dict], lang: str) -> list[dict] | None:
+    """A previsão conferida com o livro, como a sessão a mostra logo depois da resposta (a mesma
+    conferência do balanço; o modelo não a julga). Para cada forma pedida: a base, as formas que
+    o livro traz para ela (a prevista primeiro, cada uma com a página), se a resposta traz uma
+    delas e, quando não traz, o que o estudante escreveu depois da seta, se escreveu assim."""
+    shown = predicted(st, units)
+    if not shown:
+        return None
+    out = []
+    for u in shown:
+        forms, seen = [], set()
+        for o in _attested(u, units):
+            if o["text"] not in seen:
+                seen.add(o["text"])
+                forms.append(o)
+        hit = next((o for o in forms if exercises.heard_matches(answer, o, lang)), None)
+        if hit:
+            forms = [hit, *(o for o in forms if o is not hit)]
+        rel = u["related"] or {}
+        out.append({
+            "base": rel.get("text") or "",
+            "base_translit": rel["translit"] if rel.get("translit") and rel["translit"] != rel.get("text") else None,
+            "label": rel.get("label"),
+            "translation": u.get("translation"),
+            "found": hit is not None,
+            "yours": None if hit else _yours(answer, u, lang),
+            "forms": [{"text": o["text"], "translit": _form(o)["translit"], "source": o.get("source"), "match": o is hit}
+                      for o in forms],
+        })  # fmt: skip
+    return out
+
+
+def tutor_said(a: dict) -> str | None:
+    """O retorno do tutor a uma resposta, com a pergunta que ele deixou ao estudante."""
+    if a.get("failed"):
+        return None
+    return " ".join(x for x in (a.get("tutor"), a.get("question")) if x) or None
 
 
 def _steps(disc: list[dict], units: dict[int, dict], lang: str, given: list[dict]) -> list[dict]:
@@ -94,8 +159,7 @@ def _steps(disc: list[dict], units: dict[int, dict], lang: str, given: list[dict
         hints_seen = max(0, min(int(g.get("hints") or 0), len(st.get("hints") or [])))
         shown = [units[u] for u in st.get("unit_ids") or [] if u in units]
         # previsão (como na tela): o estudante viu as formas relacionadas e previu as do livro
-        predict = st.get("kind") == "test" and shown and all((u["related"] or {}).get("text") for u in shown)
-        checked = [_check(answer, u, units, lang) for u in shown] if predict else None
+        checked = [_check(answer, u, units, lang) for u in shown] if predicted(st, units) else None
         out.append(
             {
                 "index": i,
@@ -215,8 +279,7 @@ def _prepare(conn: sqlite3.Connection, session_id: str) -> dict | None:
     topic = get_topic(conn, row["topic_id"])
     disc = json.loads(row["activity"]) if row["activity"] else topic.get("discovery") or {}
     given = [
-        {"step": a["step"], "answer": a["answer"], "hints": a.get("hints") or 0,
-         "tutor": None if a.get("failed") else a.get("tutor")}
+        {"step": a["step"], "answer": a["answer"], "hints": a.get("hints") or 0, "tutor": tutor_said(a)}
         for a in json.loads(row["answers"])
     ]  # fmt: skip
     steps = _steps(disc.get("steps") or [], {u["id"]: u for u in topic["units"]}, topic["lang"], given)

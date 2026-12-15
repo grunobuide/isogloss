@@ -78,10 +78,22 @@ def build_user_prompt(req: TutorRequest, passages: list[dict] = (), corrections:
     lines.append(f'Resposta do estudante: "{req.user_answer}"')
     final = req.step_count is not None and req.step_index + 1 >= req.step_count
     lines.append(
-        "Dê um retorno socrático curto (2-4 frases) avaliando a hipótese"
+        "Responda em JSON com dois campos. feedback: um retorno socrático curto (2-3 frases) avaliando a "
+        "hipótese, o que os dados sustentam e o que desafiam"
         + (", citando a página que a sustenta ou contradiz, se houver." if passages else ".")
         + ("" if final else " Não entregue a análise completa.")
+        + " question: uma única pergunta curta que leve o estudante ao próximo passo, sem entregar a "
+        "resposta (fora do feedback, que não termina em pergunta)."
         # repetido no fim: um modelo pequeno tende a responder na língua do prompt
         + " Escreva o retorno em «apoio»."
     )
     return "\n".join(lines)
+
+
+# o retorno da investigação: a avaliação e, à parte, a pergunta que leva ao próximo passo
+TUTOR_SCHEMA = {
+    "type": "object",
+    "properties": {"feedback": {"type": "string"}, "question": {"type": "string"}},
+    "required": ["feedback", "question"],
+    "additionalProperties": False,
+}

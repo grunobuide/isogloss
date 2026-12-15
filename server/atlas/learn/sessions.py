@@ -238,6 +238,11 @@ def get_session(conn: sqlite3.Connection, session_id: str) -> dict | None:
         if r["mode"] == "reading":
             act = _reading_labels(act, support_label(conn))
         units = {u["id"]: u for u in list_units(conn, r["topic_id"], include_hidden=True)}
+        if r["mode"] == "discovery":
+            # a previsão conferida com o livro aparece já com a resposta, antes do tutor
+            for a in answers:
+                if 0 <= a["step"] < len(act["steps"]):
+                    a["checked"] = closing.book_check(a["answer"], act["steps"][a["step"]], units, r["lang"])
         activity = [
             {k: st.get(k) for k in ("kind", "title", "instruction")}
             | ({"words": st["words"]} if st.get("words") else {})
@@ -376,8 +381,8 @@ def record_answer(
             raise ValueError(tr("Esta etapa não está aberta para resposta"))
         if not answer:
             raise ValueError(tr("Escreva a resposta"))
-        answers.append({"step": step, "answer": answer, "hints": row["hints"], "tutor": None, "failed": None,
-                        "sources": [], "pending": True, "at": _now()})  # fmt: skip
+        answers.append({"step": step, "answer": answer, "hints": row["hints"], "tutor": None, "question": None,
+                        "failed": None, "sources": [], "pending": True, "at": _now()})  # fmt: skip
         conn.execute(
             "UPDATE sessions SET answers = ?, step_index = ?, hints = 0, updated_at = ? WHERE id = ?",
             (json.dumps(answers, ensure_ascii=False), step + 1, _now(), session_id),
@@ -412,16 +417,17 @@ def record_answer(
 
 def set_tutor(
     conn: sqlite3.Connection, session_id: str, step: int, *,
-    text: str | None = None, sources: list[dict] = (), failed: str | None = None,
+    text: str | None = None, question: str | None = None, sources: list[dict] = (), failed: str | None = None,
 ) -> None:  # fmt: skip
-    """Guarda o retorno do tutor (ou a falha) à resposta de uma etapa."""
+    """Guarda o retorno do tutor (ou a falha) à resposta de uma etapa: a avaliação (`text`) e a
+    pergunta que ele deixa ao estudante (`question`, na investigação)."""
     with _write(conn):
         row = _row(conn, session_id)
         answers = json.loads(row["answers"])
         for a in answers:
             if a["step"] == step:
                 a.pop("pending", None)
-                a.update(tutor=text, failed=failed, sources=list(sources))
+                a.update(tutor=text, question=question or None, failed=failed, sources=list(sources))
         conn.execute(
             "UPDATE sessions SET answers = ?, updated_at = ? WHERE id = ?",
             (json.dumps(answers, ensure_ascii=False), _now(), session_id),

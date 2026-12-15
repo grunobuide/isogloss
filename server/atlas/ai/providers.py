@@ -15,7 +15,7 @@ from ..config import Settings
 from ..db import get_setting, set_setting
 from . import anthropic_provider, http_providers, ollama_provider
 from .errors import ProviderError
-from .prompts import TutorRequest, build_system_prompt, build_user_prompt
+from .prompts import TUTOR_SCHEMA, TutorRequest, build_system_prompt, build_user_prompt
 from .. import i18n
 from ..i18n import N_, tr
 from ..learn.support import support_lang, voice
@@ -75,13 +75,32 @@ def update(conn: sqlite3.Connection, provider: str, model: str | None) -> None:
         set_setting(conn, f"ai.model.{provider}", model.strip())
 
 
-def _mock(req: TutorRequest) -> str:
+def _mock(req: TutorRequest) -> tuple[str, str]:
     if req.step_index == 0:
-        return tr(
-            "Hipótese registrada (modo offline). Vamos testá-la diante de novos exemplos "
-            "antes de consolidar a análise."
+        return (
+            tr("Hipótese registrada (modo offline). Vamos testá-la diante de novos exemplos "
+               "antes de consolidar a análise."),
+            tr("Que forma a sua hipótese prevê para o primeiro exemplo novo?"),
         )
-    return tr("Análise consistente com os dados de teste (modo offline). Síntese estrutural liberada.")
+    return (
+        tr("Análise consistente com os dados de teste (modo offline). Síntese estrutural liberada."),
+        tr("Que exemplo poria a sua regra à prova?"),
+    )
+
+
+def tutor_parts(text: str) -> tuple[str, str | None]:
+    """A avaliação e a pergunta do retorno pedido em JSON (TUTOR_SCHEMA). Um modelo que respondeu
+    em texto corrido não perde a resposta: ela fica inteira como avaliação, sem pergunta à parte."""
+    try:
+        data = parse_json(text)
+    except ProviderError:
+        return _FENCE.sub("", text.strip()).strip(), None
+    feedback, question = data.get("feedback"), data.get("question")
+    feedback = feedback.strip() if isinstance(feedback, str) else ""
+    question = question.strip() if isinstance(question, str) else ""
+    if not feedback:
+        return (question, None) if question else (text.strip(), None)
+    return feedback, question or None
 
 
 async def complete(
@@ -199,17 +218,18 @@ async def tutor_intervention(
     conn: sqlite3.Connection, s: Settings, req: TutorRequest, passages: list[dict] = (),
     corrections: list[dict] = (),
 ) -> dict:
-    """Retorno do tutor a uma resposta; `passages` são trechos dos livros (título, página, texto),
+    """Retorno do tutor a uma resposta: a avaliação (`text`) e a pergunta que leva ao próximo passo
+    (`question`, ou None). `passages` são trechos dos livros (título, página, texto),
     `corrections` as correções do estudante a balanços anteriores do tema."""
     cfg = describe(conn, s)
     provider, model = cfg["provider"], cfg["model"]
     if provider == "mock":
         with i18n.using(support_lang(conn)):
-            text = _mock(req)
+            text, question = _mock(req)
     else:
-        text = await complete(
+        text, question = tutor_parts(await complete(
             provider, model, s,
             system=build_system_prompt(req, with_sources=bool(passages)),
-            user=build_user_prompt(req, passages, corrections), support=support_lang(conn),
-        )  # fmt: skip
-    return {"text": text, "provider": provider, "model": model}
+            user=build_user_prompt(req, passages, corrections), schema=TUTOR_SCHEMA, support=support_lang(conn),
+        ))  # fmt: skip
+    return {"text": text, "question": question, "provider": provider, "model": model}

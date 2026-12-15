@@ -105,6 +105,17 @@ def test_tutor_anthropic(client, api_env, monkeypatch):
     assert "Basco (Euskara)" in kw["system"]
 
 
+def test_tutor_feedback_and_question_apart():
+    """O retorno vem em JSON (a avaliação e a pergunta); um modelo que respondeu em texto corrido
+    não perde a resposta: ela fica inteira como avaliação."""
+    from atlas.ai.providers import tutor_parts
+
+    assert tutor_parts('{"feedback": "Bom ponto. ", "question": " E o yawm? "}') == ("Bom ponto.", "E o yawm?")
+    assert tutor_parts('{"feedback": "Bom ponto.", "question": ""}') == ("Bom ponto.", None)
+    assert tutor_parts("Boa pista. E o verbo?") == ("Boa pista. E o verbo?", None)
+    assert tutor_parts('{"question": "E o verbo?"}') == ("E o verbo?", None)
+
+
 def test_tutor_anthropic_refusal_is_provider_error(client, api_env, monkeypatch):
     _fake_client(monkeypatch, SimpleNamespace(stop_reason="refusal", content=[]))
     client.put("/api/ai/config", json={"provider": "anthropic"})

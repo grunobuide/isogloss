@@ -119,7 +119,8 @@ async def sessions_answer(session_id: str, body: AnswerIn, conn: sqlite3.Connect
         try:
             notes = closing.corrections(conn, req.topic_id)
             r = await providers.tutor_intervention(conn, s, req, ps, notes)
-            sessions.set_tutor(conn, session_id, body.step, text=r["text"], sources=sources.public(ps))
+            sessions.set_tutor(conn, session_id, body.step, text=r["text"], question=r["question"],
+                               sources=sources.public(ps))  # fmt: skip
         except ProviderError as e:
             sessions.set_tutor(conn, session_id, body.step, failed=tr("Tutor indisponível: {error}", error=e))
     elif req is not None:  # leitura de uma lição

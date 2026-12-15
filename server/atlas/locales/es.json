@@ -291,6 +291,8 @@
  "OpenAI-compatível (Ollama, LM Studio, OpenRouter)": "Compatible con OpenAI (Ollama, LM Studio, OpenRouter)",
  "Análise consistente com os dados de teste (modo offline). Síntese estrutural liberada.": "Análisis coherente con los datos de prueba (modo sin conexión). Síntesis estructural liberada.",
  "Hipótese registrada (modo offline). Vamos testá-la diante de novos exemplos antes de consolidar a análise.": "Hipótesis registrada (modo sin conexión). Vamos a ponerla a prueba con nuevos ejemplos antes de consolidar el análisis.",
+ "Que forma a sua hipótese prevê para o primeiro exemplo novo?": "¿Qué forma predice tu hipótesis para el primer ejemplo nuevo?",
+ "Que exemplo poria a sua regra à prova?": "¿Qué ejemplo pondría tu regla a prueba?",
  "Sem ANTHROPIC_API_KEY em server/.env — funciona só com `ant auth login`.": "Sin ANTHROPIC_API_KEY en server/.env — solo funciona con `ant auth login`.",
  "{url} · contexto de {n} tokens": "{url} · contexto de {n} tokens",
  "Defina GEMINI_API_KEY em server/.env.": "Define GEMINI_API_KEY en server/.env.",
